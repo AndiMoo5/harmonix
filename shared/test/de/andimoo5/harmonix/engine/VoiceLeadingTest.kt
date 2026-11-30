@@ -20,8 +20,17 @@ class VoiceLeadingTest {
 
     private fun p(letter: NoteLetter, octave: Int, alter: Int = 0) = Pitch(letter, octave, alter)
 
-    private fun voicing(degree: Int, s: Pitch, a: Pitch, t: Pitch, b: Pitch) =
-        SatbVoicing(s, a, t, b, Triad(degree))
+    private fun voicing(degree: Int, s: Pitch, a: Pitch, t: Pitch, b: Pitch, seventh: Boolean = false) =
+        SatbVoicing(s, a, t, b, Triad(degree, seventh = seventh))
+
+    // G B D F over an organ-pedal G: complete, no doubling, everything inside the ranges.
+    private val dominantSeventh = voicing(
+        5, p(NoteLetter.D, 5), p(NoteLetter.B, 4), p(NoteLetter.F, 4), p(NoteLetter.G, 3), seventh = true
+    )
+
+    // The tonic that follows it: F4 falls to E4, which is the required resolution.
+    private val tonicAfterSeventh =
+        voicing(1, p(NoteLetter.C, 5), p(NoteLetter.G, 4), p(NoteLetter.E, 4), p(NoteLetter.C, 4))
 
     private fun rules(violations: List<RuleViolation>) = violations.map { it.rule }
 
@@ -160,6 +169,71 @@ class VoiceLeadingTest {
         val hidden = VoiceLeading.checkTransition(previous, next, cMajor).filterIsInstance<HiddenPerfect>()
         assertEquals(1, hidden.size)
         assertEquals(PerfectKind.OCTAVE, hidden.first().kind)
+    }
+
+    @Test
+    fun `a complete dominant seventh is accepted`() {
+        assertEquals(emptyList(), VoiceLeading.checkChord(dominantSeventh, cMajor, ranges, spacing))
+    }
+
+    @Test
+    fun `a seventh chord with a doubled note is rejected`() {
+        // G doubled and the seventh F missing: a triad would be fine, a seventh chord is not.
+        val incomplete = voicing(5, p(NoteLetter.D, 5), p(NoteLetter.B, 4), p(NoteLetter.G, 4), p(NoteLetter.G, 3),
+            seventh = true)
+        val violation = VoiceLeading.checkChord(incomplete, cMajor, ranges, spacing)
+            .filterIsInstance<IncompleteSeventh>()
+        assertEquals(1, violation.size)
+        assertEquals(listOf("F"), violation.first().missing.map { it.name })
+        assertEquals(listOf("G"), violation.first().doubled.map { it.name })
+    }
+
+    @Test
+    fun `a seventh chord with a missing note is rejected`() {
+        val incomplete = voicing(5, p(NoteLetter.D, 5), p(NoteLetter.B, 4), p(NoteLetter.F, 4), p(NoteLetter.B, 3),
+            seventh = true)
+        val violation = VoiceLeading.checkChord(incomplete, cMajor, ranges, spacing)
+            .filterIsInstance<IncompleteSeventh>()
+            assertEquals(1, violation.size)
+        assertEquals(listOf("G"), violation.first().missing.map { it.name })
+    }
+
+    @Test
+    fun `a seventh that falls by step is resolved`() {
+        assertEquals(emptyList(), VoiceLeading.checkChord(tonicAfterSeventh, cMajor, ranges, spacing))
+        assertEquals(emptyList(), VoiceLeading.checkTransition(dominantSeventh, tonicAfterSeventh, cMajor))
+    }
+
+    @Test
+    fun `a seventh that does not fall by step is rejected`() {
+        // F rises to G instead of falling to E.
+        val wrong = voicing(1, p(NoteLetter.C, 5), p(NoteLetter.G, 4), p(NoteLetter.G, 3), p(NoteLetter.E, 3))
+        val violation = VoiceLeading.checkTransition(dominantSeventh, wrong, cMajor)
+            .filterIsInstance<SeventhUnresolved>()
+        assertEquals(1, violation.size)
+        assertEquals(Voice.TENOR, violation.first().voice)
+    }
+
+    @Test
+    fun `a seventh that is held is rejected`() {
+        val held = voicing(5, p(NoteLetter.D, 5), p(NoteLetter.B, 4), p(NoteLetter.F, 4), p(NoteLetter.G, 3))
+        val violation = VoiceLeading.checkTransition(dominantSeventh, held, cMajor)
+            .filterIsInstance<SeventhUnresolved>()
+        assertEquals(1, violation.size)
+    }
+
+    @Test
+    fun `a seventh in the melody must fall by step as well`() {
+        // The melody sings F5, the seventh of G7, and rises to G5 instead of falling.
+        val seventhInSoprano = voicing(
+            5, p(NoteLetter.F, 5), p(NoteLetter.B, 4), p(NoteLetter.D, 4), p(NoteLetter.G, 3),
+            seventh = true
+        )
+        val rising = voicing(1, p(NoteLetter.G, 5), p(NoteLetter.G, 4), p(NoteLetter.C, 4), p(NoteLetter.C, 3))
+        assertEquals(emptyList(), VoiceLeading.checkChord(seventhInSoprano, cMajor, ranges, spacing))
+        val violation = VoiceLeading.checkTransition(seventhInSoprano, rising, cMajor)
+            .filterIsInstance<SeventhUnresolved>()
+        assertTrue(violation.any { it.voice == Voice.SOPRANO })
     }
 
     @Test

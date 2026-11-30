@@ -2,6 +2,7 @@ package de.andimoo5.harmonix.music
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 
 class ChordTest {
 
@@ -61,10 +62,54 @@ class ChordTest {
 
     @Test
     fun `the root is doubled, and a diminished triad doubles its third`() {
-        assertEquals("C", Triad(1).doubledPitchClass(cMajor).name)
-        assertEquals("E", Triad(5).doubledPitchClass(aHarmonicMinor).name)
-        assertEquals("D", Triad(7).doubledPitchClass(cMajor).name)
-        assertEquals("D", Triad(2).doubledPitchClass(aHarmonicMinor).name)
+        assertEquals("C", Triad(1).doubledPitchClass(cMajor)?.name)
+        assertEquals("E", Triad(5).doubledPitchClass(aHarmonicMinor)?.name)
+        assertEquals("D", Triad(7).doubledPitchClass(cMajor)?.name)
+        assertEquals("D", Triad(2).doubledPitchClass(aHarmonicMinor)?.name)
+    }
+
+    @Test
+    fun `a seventh chord is never doubled`() {
+        assertEquals(null, Triad(5, seventh = true).doubledPitchClass(cMajor))
+        assertEquals(emptyList(), Triad(5, seventh = true).doublingOptions(cMajor))
+    }
+
+    @Test
+    fun `a seventh chord adds the diatonic seventh`() {
+        assertEquals(listOf("G", "B", "D", "F"), Triad(5, seventh = true).pitchClasses(cMajor).map { it.name })
+        assertEquals("F", Triad(5, seventh = true).seventhPitchClass(cMajor)?.name)
+        assertEquals(null, Triad(5).seventhPitchClass(cMajor))
+        assertEquals(3, Triad(5).pitchClasses(cMajor).size)
+        assertEquals(4, Triad(5, seventh = true).pitchClasses(cMajor).size)
+    }
+
+    @Test
+    fun `the seventh is spelled from the key, not from the interval alone`() {
+        // ii7 in C is D F A C; V7 in A harmonic minor is E G# B D; vii°7 is G# B D F.
+        assertEquals(listOf("D", "F", "A", "C"), Triad(2, seventh = true).pitchClasses(cMajor).map { it.name })
+        assertEquals(
+            listOf("E", "G#", "B", "D"),
+            Triad(5, seventh = true).pitchClasses(aHarmonicMinor).map { it.name }
+        )
+        assertEquals(
+            listOf("G#", "B", "D", "F"),
+            Triad(7, seventh = true).pitchClasses(aHarmonicMinor).map { it.name }
+        )
+    }
+
+    @Test
+    fun `a seventh chord is labelled with its seventh`() {
+        assertEquals("V7", Triad(5, seventh = true).roman(cMajor))
+        assertEquals("ii7", Triad(2, seventh = true).roman(cMajor))
+        assertEquals("vii\u00b07", Triad(7, seventh = true).roman(cMajor))
+        assertEquals("V7", Triad(5, seventh = true).roman(aHarmonicMinor))
+    }
+
+    @Test
+    fun `a seventh chord exists in root position only`() {
+        assertFailsWith<IllegalArgumentException> {
+            Triad(5, Inversion.FIRST, seventh = true)
+        }
     }
 
     @Test

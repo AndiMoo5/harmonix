@@ -148,6 +148,92 @@ class HarmonizerTest {
     }
 
     @Test
+    fun `a seventh chord appears where it belongs and resolves correctly`() {
+        val melody = Melody(
+            key = cMajor,
+            timeSignature = TimeSignature.COMMON,
+            events = listOf(
+                MelodyEvent(p(NoteLetter.E, 5), Duration.QUARTER),
+                MelodyEvent(p(NoteLetter.F, 5), Duration.QUARTER),
+                MelodyEvent(p(NoteLetter.G, 5), Duration.QUARTER),
+                MelodyEvent(p(NoteLetter.C, 5), Duration.HALF),
+                MelodyEvent(null, Duration.QUARTER),
+                MelodyEvent(p(NoteLetter.G, 5), Duration.QUARTER),
+                MelodyEvent(p(NoteLetter.F, 5), Duration.QUARTER),
+                MelodyEvent(p(NoteLetter.E, 5), Duration.QUARTER),
+                MelodyEvent(p(NoteLetter.D, 5), Duration.HALF),
+                MelodyEvent(p(NoteLetter.C, 5), Duration.HALF)
+            )
+        )
+        val setting = harmonizer.harmonize(melody)
+        assertEquals(emptyList(), setting.violations)
+        assertTrue(
+            setting.voicings.any { it.triad.isSeventh },
+            "a cadential melody should be able to use the dominant seventh"
+        )
+    }
+
+    @Test
+    fun `no setting ends on a seventh chord`() {
+        val melodies = listOf(
+            quarters(
+                cMajor, TimeSignature.COMMON,
+                p(NoteLetter.C, 5), p(NoteLetter.D, 5), p(NoteLetter.E, 5), p(NoteLetter.F, 5),
+                p(NoteLetter.G, 5), p(NoteLetter.C, 5)
+            ),
+            quarters(
+                aMinor, TimeSignature.COMMON,
+                p(NoteLetter.A, 4), p(NoteLetter.B, 4), p(NoteLetter.C, 5), p(NoteLetter.A, 4)
+            )
+        )
+        for (melody in melodies) {
+            val setting = harmonizer.harmonize(melody)
+            assertEquals(emptyList(), setting.violations, melody.key.name)
+            assertTrue(
+                !setting.voicings.last().triad.isSeventh,
+                "${melody.key.name} setting ends on ${setting.voicings.last().triad.roman(melody.key)}"
+            )
+        }
+    }
+
+    @Test
+    fun `sevenths can be switched off entirely`() {
+        val triadsOnly = Harmonizer(seventhDegrees = emptySet())
+        val melody = quarters(
+            cMajor, TimeSignature.COMMON,
+            p(NoteLetter.E, 5), p(NoteLetter.F, 5), p(NoteLetter.G, 5), p(NoteLetter.C, 5),
+            p(NoteLetter.G, 5), p(NoteLetter.D, 5), p(NoteLetter.C, 5)
+        )
+        val setting = triadsOnly.harmonize(melody)
+        assertEquals(emptyList(), setting.violations)
+        assertTrue(setting.voicings.none { it.triad.isSeventh })
+    }
+
+    @Test
+    fun `every seventh chord in a setting is complete`() {
+        val melodies = listOf(
+            quarters(
+                cMajor, TimeSignature.COMMON,
+                p(NoteLetter.E, 5), p(NoteLetter.F, 5), p(NoteLetter.G, 5), p(NoteLetter.C, 5),
+                p(NoteLetter.G, 5), p(NoteLetter.D, 5), p(NoteLetter.C, 5)
+            ),
+            quarters(
+                cMajor, TimeSignature.COMMON,
+                p(NoteLetter.F, 5), p(NoteLetter.E, 5), p(NoteLetter.D, 5), p(NoteLetter.C, 5)
+            )
+        )
+        for (melody in melodies) {
+            val setting = harmonizer.harmonize(melody)
+            assertEquals(emptyList(), setting.violations, melody.key.name)
+            for (voicing in setting.voicings.filter { it.triad.isSeventh }) {
+                val tones = voicing.triad.pitchClasses(cMajor).map { it.semitone }
+                val sung = Voice.entries.map { voicing.pitch(it).pitchClass.semitone }
+                assertEquals(tones.sorted(), sung.sorted(), "${voicing.triad} must fill all four voices")
+            }
+        }
+    }
+
+    @Test
     fun `one harmonizer can set melodies in different keys`() {
         // Regression: the candidate cache once keyed only by pitch, so the second
         // call reused chords from the first key and broke the hard rules.

@@ -26,6 +26,7 @@ enum class CostTerm(val label: String) {
     DOUBLING("unidiomatic doubling"),
     SIXTH_CHORD_LEAP("sixth chord left or entered by leap"),
     STATIC_BASS("bass repeats while the harmony changes"),
+    SEVENTH_RESOLUTION("seventh chord resolution"),
     CADENCE("cadence at the phrase end"),
     CADENCE_POSITION("phrase ends on an inversion")
 }
@@ -168,8 +169,27 @@ data class Weights(
     /** Cost when the bass repeats while the harmony changes underneath. */
     val staticBass: Double = 5.0,
 
+    /**
+     * Bonus for a seventh chord that resolves where it belongs: a fifth down.
+     *
+     * That is the natural resolution of every seventh chord in this vocabulary
+     * (V7 to I, ii7 to V) and the reason the seventh exists at all. The charge model
+     * would otherwise always prefer the plain triad, which needs no resolution and
+     * can double a note freely.
+     */
+    val seventhResolution: Double = 6.0,
+    /** Small cost for a seventh chord outside its usual resolution, so it stays deliberate. */
+    val seventhElsewhere: Double = 2.0,
+
     /** Bonus for closing a phrase with V to I. */
     val cadenceAuthentic: Double = 18.0,
+    /**
+     * Bonus for closing a phrase with V7 to I.
+     *
+     * The dominant seventh is the stronger form of the dominant, so an authentic
+     * close over it counts for more than one over the plain triad.
+     */
+    val cadenceAuthenticSeventh: Double = 24.0,
     /** Bonus for closing a phrase with IV to I. */
     val cadencePlagal: Double = 10.0,
     /** Bonus for leaving a phrase open on the dominant. */
@@ -299,6 +319,17 @@ object HarmonyCost {
             cost.add(CostTerm.STATIC_BASS, weights.staticBass)
         }
 
+        // A seventh chord exists in order to resolve. Resolving a fifth down is the
+        // usual destination; anywhere else it is charged a little so that sevenths
+        // stay a deliberate choice and do not multiply for colour alone.
+        if (previous.triad.isSeventh) {
+            val resolvesDownAFifth = ((next.triad.degree - previous.triad.degree) % 7 + 7) % 7 == 3
+            cost.add(
+                CostTerm.SEVENTH_RESOLUTION,
+                if (resolvesDownAFifth) -weights.seventhResolution else weights.seventhElsewhere
+            )
+        }
+
         addLeadingToneCost(previous, next, key, weights, cost)
         if (context.atPhraseEnd) addCadenceCost(previous, next, key, weights, context.isFinal, cost)
 
@@ -325,14 +356,20 @@ object HarmonyCost {
             // The close of the whole setting is judged by [final]; here only the
             // cadential bonus distinguishes a real close from a mere arrival.
             when (type) {
-                CadenceType.AUTHENTIC -> cost.add(CostTerm.CADENCE, -weights.cadenceAuthentic)
+                CadenceType.AUTHENTIC -> cost.add(
+                    CostTerm.CADENCE,
+                    -(if (previous.triad.isSeventh) weights.cadenceAuthenticSeventh else weights.cadenceAuthentic)
+                )
                 CadenceType.PLAGAL -> cost.add(CostTerm.CADENCE, -weights.cadencePlagal)
                 else -> Unit
             }
             return
         }
         when (type) {
-            CadenceType.AUTHENTIC -> cost.add(CostTerm.CADENCE, -weights.cadenceAuthentic)
+            CadenceType.AUTHENTIC -> cost.add(
+                CostTerm.CADENCE,
+                -(if (previous.triad.isSeventh) weights.cadenceAuthenticSeventh else weights.cadenceAuthentic)
+            )
             CadenceType.PLAGAL -> cost.add(CostTerm.CADENCE, -weights.cadencePlagal)
             CadenceType.HALF -> cost.add(CostTerm.CADENCE, -weights.cadenceHalf)
             CadenceType.DECEPTIVE -> cost.add(CostTerm.CADENCE, weights.cadenceDeceptive)
@@ -359,10 +396,13 @@ object HarmonyCost {
         val cost = CostBreakdown()
         val doubled = doubledPitchClass(voicing)
         val idiomatic = voicing.triad.doubledPitchClass(key)
-        if (doubled != null && doubled.semitone != idiomatic.semitone) {
+        if (doubled != null && idiomatic != null && doubled.semitone != idiomatic.semitone) {
             cost.add(CostTerm.DOUBLING, weights.unidiomaticDoubling)
         }
-        if (voicing.triad.degree == 7 && voicing.triad.isRootPosition) {
+        // The leading-tone triad belongs in its first inversion (vii°6); the
+        // leading-tone seventh chord does not — as a seventh chord it stands in root
+        // position like every other seventh chord in this vocabulary.
+        if (voicing.triad.degree == 7 && voicing.triad.isRootPosition && !voicing.triad.isSeventh) {
             cost.add(CostTerm.SEVENTH_DEGREE_ROOT, weights.seventhDegreeRoot)
         }
         return cost

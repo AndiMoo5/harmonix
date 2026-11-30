@@ -16,6 +16,7 @@ enum class Rule(val label: String) {
     CHORD_TONE("chord membership"),
     DOUBLING("doubling"),
     AUGMENTED("augmented triad"),
+    SEVENTH("seventh resolution"),
     PARALLEL("parallel perfect interval"),
     HIDDEN("hidden perfect interval"),
     LEADING_TONE("leading-tone resolution")
@@ -96,6 +97,35 @@ data class DoubledLeadingTone(val leadingTone: PitchClass, val voices: List<Voic
 data object AugmentedTriad : RuleViolation {
     override val rule: Rule get() = Rule.AUGMENTED
     override val description: String get() = "augmented triads are not used in elementary part writing"
+}
+
+/**
+ * A seventh chord does not fill the four voices exactly.
+ *
+ * A seventh chord has four chord tones; four voices can therefore sing each of
+ * them once, and no note may be doubled or left out. This is the opposite of the
+ * doubling rule for triads, where one note must be doubled.
+ */
+data class IncompleteSeventh(
+    val missing: List<PitchClass>,
+    val doubled: List<PitchClass>
+) : RuleViolation {
+    override val rule: Rule get() = Rule.DOUBLING
+    override val description: String
+        get() = "a seventh chord needs each of its four notes once" +
+            (if (missing.isEmpty()) "" else "; missing ${missing.joinToString { it.name }}") +
+            (if (doubled.isEmpty()) "" else "; doubled ${doubled.joinToString { it.name }}")
+}
+
+/** The seventh of a chord does not resolve downwards by step. */
+data class SeventhUnresolved(
+    val voice: Voice,
+    val pitch: Pitch,
+    val next: Pitch
+) : RuleViolation {
+    override val rule: Rule get() = Rule.SEVENTH
+    override val description: String
+        get() = "the seventh ${pitch.name} in the ${voice.label} moves to ${next.name} instead of down by step"
 }
 
 /** A perfect interval between two voices. */
@@ -205,6 +235,27 @@ object VoiceLeading {
     }
 
     /**
+     * Verifies the chord is filled as its size requires: a triad doubles exactly one
+     * note, a seventh chord doubles nothing and leaves nothing out.
+     */
+    private fun checkDoubling(voicing: SatbVoicing, key: Key): RuleViolation? {
+        if (voicing.triad.isSeventh) return checkSeventhCompleteness(voicing, key)
+        return checkTriadDoubling(voicing, key)
+    }
+
+    /** Every one of the four chord tones must be sung exactly once. */
+    private fun checkSeventhCompleteness(voicing: SatbVoicing, key: Key): RuleViolation? {
+        val tones = voicing.triad.pitchClasses(key)
+        val counts = tones.map { tone ->
+            tone to Voice.entries.count { voicing.pitch(it).pitchClass.semitone == tone.semitone }
+        }
+        val missing = counts.filter { it.second == 0 }.map { it.first }
+        val doubled = counts.filter { it.second > 1 }.map { it.first }
+        if (missing.isEmpty() && doubled.isEmpty()) return null
+        return IncompleteSeventh(missing, doubled)
+    }
+
+    /**
      * Verifies that exactly one chord note is doubled and that it is one the
      * triad may double in this position.
      *
@@ -212,7 +263,7 @@ object VoiceLeading {
      * name and a reason of its own: the leading tone has to rise, and two voices
      * cannot both rise into the tonic.
      */
-    private fun checkDoubling(voicing: SatbVoicing, key: Key): RuleViolation? {
+    private fun checkTriadDoubling(voicing: SatbVoicing, key: Key): RuleViolation? {
         val tones = voicing.triad.pitchClasses(key)
         val counts = tones.associateWith { tone ->
             Voice.entries.filter { voicing.pitch(it).pitchClass.semitone == tone.semitone }
@@ -300,6 +351,23 @@ object VoiceLeading {
                 val fallsToFifth = voice != Voice.BASS &&
                     to.pitchClass.semitone == (key.tonic.semitone + PerfectKind.FIFTH.semitones) % 12
                 if (!risesToTonic && !fallsToFifth) out += LeadingToneUnresolved(voice, from, to)
+            }
+        }
+
+        val seventh = previous.triad.seventhPitchClass(key)
+        if (seventh != null) {
+            val nextTones = next.triad.pitchClasses(key).map { it.semitone }
+            val sameChord = previous.triad == next.triad
+            for (voice in Voice.entries) {
+                val from = previous.pitch(voice)
+                if (from.pitchClass.semitone != seventh.semitone) continue
+                val to = next.pitch(voice)
+                // A repeated seventh chord may keep its seventh; nothing has changed.
+                if (sameChord && to.midi == from.midi) continue
+                val step = to.midi - from.midi
+                val downByStep = step == -1 || step == -2
+                val landsOnChordTone = to.pitchClass.semitone in nextTones
+                if (!downByStep || !landsOnChordTone) out += SeventhUnresolved(voice, from, to)
             }
         }
 

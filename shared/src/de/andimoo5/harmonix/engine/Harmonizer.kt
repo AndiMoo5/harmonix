@@ -100,7 +100,17 @@ class Harmonizer(
     private val ranges: VoiceRanges = VoiceRanges(),
     private val spacing: Spacing = Spacing.choral,
     /** Which positions of a triad the vocabulary contains. */
-    private val inversions: Set<Inversion> = setOf(Inversion.ROOT, Inversion.FIRST)
+    private val inversions: Set<Inversion> = setOf(Inversion.ROOT, Inversion.FIRST),
+    /**
+     * Which scale degrees may carry a diatonic seventh.
+     *
+     * Only the three seventh chords that elementary harmony uses have a place in
+     * this vocabulary: ii7 (the preparation of the dominant), V7 (the dominant
+     * seventh) and vii°7 (the leading-tone seventh). A tonic or subdominant seventh
+     * chord would need its own justification and is not offered rather than being
+     * penalised into harmlessness.
+     */
+    private val seventhDegrees: Set<Int> = setOf(2, 5, 7)
 ) {
 
     /**
@@ -131,7 +141,7 @@ class Harmonizer(
             }
         }
 
-        val slotCandidates = restrictPhraseEndings(candidates, phraseEnds, warnings)
+        val slotCandidates = restrictSlots(candidates, phraseEnds, warnings)
 
         val lastIndex = notes.lastIndex
         val closing = notes[lastIndex].pitch
@@ -161,31 +171,46 @@ class Harmonizer(
     }
 
     /**
-     * Keeps a phrase from closing on an inverted tonic.
+     * Applies the restrictions that follow from where a chord stands.
+     *
+     * Two rules live here.
      *
      * A phrase that arrives on the tonic is heard as a close, and a close stands in
      * root position; a sixth chord over the tonic sounds like the harmony is still
-     * moving. The restriction is applied here rather than as a cost because the
-     * smoothing that sixth chords otherwise earn outweighs any affordable charge.
+     * moving. The restriction is needed because the smoothing that sixth chords
+     * otherwise earn outweighs any affordable charge.
      *
-     * If a melody admits nothing else at a phrase end — the closing note is, say, the
-     * third of the tonic and no root-position voicing fits — the slot is left
-     * unrestricted and the compromise is reported instead of failing.
+     * The last chord of the setting must not be a seventh chord: a seventh has to
+     * resolve, and after the final chord there is nothing left to resolve into.
+     *
+     * Both rules fall back to the unrestricted slot when a melody admits nothing
+     * else, and report the compromise instead of failing.
      */
-    private fun restrictPhraseEndings(
+    private fun restrictSlots(
         candidates: List<List<SatbVoicing>>,
         phraseEnds: Set<Int>,
         warnings: MutableList<String>
     ): List<List<SatbVoicing>> = candidates.mapIndexed { index, pool ->
-        if (index !in phraseEnds) return@mapIndexed pool
-        val rooted = pool.filter { it.triad.degree != 1 || it.triad.isRootPosition }
-        if (rooted.isEmpty()) {
-            warnings += "Note ${index + 1} closes a phrase, but the melody admits no root-position " +
-                "tonic there; the phrase closes in an inversion."
-            pool
-        } else {
-            rooted
+        var restricted = pool
+        if (index in phraseEnds) {
+            val rooted = restricted.filter { it.triad.degree != 1 || it.triad.isRootPosition }
+            if (rooted.isEmpty()) {
+                warnings += "Note ${index + 1} closes a phrase, but the melody admits no root-position " +
+                    "tonic there; the phrase closes in an inversion."
+            } else {
+                restricted = rooted
+            }
         }
+        if (index == candidates.lastIndex) {
+            val settled = restricted.filter { !it.triad.isSeventh }
+            if (settled.isEmpty()) {
+                warnings += "The melody admits no closing chord without a seventh; the setting ends " +
+                    "on an unresolved seventh chord."
+            } else {
+                restricted = settled
+            }
+        }
+        restricted
     }
 
     /**
@@ -358,29 +383,37 @@ class Harmonizer(
         candidateCache.getOrPut(soprano to key) { buildCandidates(soprano, key) }
 
     private fun buildCandidates(soprano: Pitch, key: Key): List<SatbVoicing> {
-        val out = ArrayList<SatbVoicing>(96)
+        val out = ArrayList<SatbVoicing>(128)
         for (degree in 1..7) {
+            val seventhOptions = if (degree in seventhDegrees) listOf(false, true) else listOf(false)
             for (inversion in inversions) {
-                val triad = Triad(degree, inversion)
-                if (triad.quality(key) == TriadQuality.AUGMENTED) continue
-                val tones = triad.pitchClasses(key)
-                if (tones.none { it.semitone == soprano.pitchClass.semitone }) continue
+                for (withSeventh in seventhOptions) {
+                    // A seventh chord exists in root position only; the inversion loop is
+                    // narrowed here rather than filtered later so the reason stays visible.
+                    if (withSeventh && inversion != Inversion.ROOT) continue
+                    val triad = Triad(degree, inversion, withSeventh)
+                    if (triad.quality(key) == TriadQuality.AUGMENTED) continue
+                    val tones = triad.pitchClasses(key)
+                    if (tones.none { it.semitone == soprano.pitchClass.semitone }) continue
 
-                val altos = pitchesIn(ranges.alto, tones)
-                val tenors = pitchesIn(ranges.tenor, tones)
-                val basses = pitchesIn(ranges.bass, tones)
+                    val altos = pitchesIn(ranges.alto, tones)
+                    val tenors = pitchesIn(ranges.tenor, tones)
+                    val basses = pitchesIn(ranges.bass, tones)
 
-                for (alto in altos) {
-                    if (alto.midi >= soprano.midi) continue
-                    if (soprano.midi - alto.midi > spacing.maxUpperInterval) continue
-                    for (tenor in tenors) {
-                        if (tenor.midi >= alto.midi) continue
-                        if (alto.midi - tenor.midi > spacing.maxUpperInterval) continue
-                        for (bass in basses) {
-                            if (bass.midi >= tenor.midi) continue
-                            if (tenor.midi - bass.midi > spacing.maxBassInterval) continue
-                            val voicing = SatbVoicing(soprano, alto, tenor, bass, triad)
-                            if (VoiceLeading.checkChord(voicing, key, ranges, spacing).isEmpty()) out += voicing
+                    for (alto in altos) {
+                        if (alto.midi >= soprano.midi) continue
+                        if (soprano.midi - alto.midi > spacing.maxUpperInterval) continue
+                        for (tenor in tenors) {
+                            if (tenor.midi >= alto.midi) continue
+                            if (alto.midi - tenor.midi > spacing.maxUpperInterval) continue
+                            for (bass in basses) {
+                                if (bass.midi >= tenor.midi) continue
+                                if (tenor.midi - bass.midi > spacing.maxBassInterval) continue
+                                val voicing = SatbVoicing(soprano, alto, tenor, bass, triad)
+                                if (VoiceLeading.checkChord(voicing, key, ranges, spacing).isEmpty()) {
+                                    out += voicing
+                                }
+                            }
                         }
                     }
                 }
@@ -390,6 +423,7 @@ class Harmonizer(
             compareBy(
                 { it.triad.degree },
                 { it.triad.inversion.index },
+                { it.triad.seventh },
                 { it.bass.midi },
                 { it.tenor.midi },
                 { it.alto.midi }

@@ -14,11 +14,18 @@ class CostTest {
 
     private val cMajor = Key(PitchClass(NoteLetter.C))
     private val weights = Weights()
+    private val ranges = VoiceRanges()
+    private val spacing = Spacing.choral
 
     private fun p(letter: NoteLetter, octave: Int, alter: Int = 0) = Pitch(letter, octave, alter)
 
-    private fun voicing(degree: Int, s: Pitch, a: Pitch, t: Pitch, b: Pitch) =
-        SatbVoicing(s, a, t, b, Triad(degree))
+    private fun voicing(degree: Int, s: Pitch, a: Pitch, t: Pitch, b: Pitch, seventh: Boolean = false) =
+        SatbVoicing(s, a, t, b, Triad(degree, seventh = seventh))
+
+    // G7 with F in the tenor, resolving to the tonic below.
+    private val dominantSeventh = voicing(
+        5, p(NoteLetter.D, 5), p(NoteLetter.B, 4), p(NoteLetter.F, 4), p(NoteLetter.G, 3), seventh = true
+    )
 
     // I: C E G, root doubled
     private val tonic = voicing(1, p(NoteLetter.C, 5), p(NoteLetter.G, 4), p(NoteLetter.E, 4), p(NoteLetter.C, 4))
@@ -115,6 +122,17 @@ class CostTest {
     }
 
     @Test
+    fun `the leading-tone seventh chord stands in root position without a charge`() {
+        // vii°7 = B D F A; root position is the normal position for a seventh chord.
+        val leadingToneSeventh = SatbVoicing(
+            p(NoteLetter.A, 4), p(NoteLetter.F, 4), p(NoteLetter.D, 4), p(NoteLetter.B, 3),
+            Triad(7, seventh = true)
+        )
+        assertEquals(emptyList(), VoiceLeading.checkChord(leadingToneSeventh, cMajor, ranges, spacing))
+        assertEquals(0.0, HarmonyCost.chord(leadingToneSeventh, cMajor, weights).of(CostTerm.SEVENTH_DEGREE_ROOT))
+    }
+
+    @Test
     fun `doubling a chord note other than the idiomatic one is charged`() {
         // I6 with the fifth doubled instead of the root is legal but not the first choice.
         val doubledFifth = SatbVoicing(
@@ -189,6 +207,37 @@ class CostTest {
         )
         assertEquals(weights.openingNotRootPosition, HarmonyCost.opening(sixth, weights).of(CostTerm.OPENING))
         assertEquals(weights.finalNotRootPosition, HarmonyCost.final(sixth, weights).of(CostTerm.FINAL))
+    }
+
+    @Test
+    fun `a seventh chord resolving a fifth down earns a bonus`() {
+        val resolved = HarmonyCost.transition(dominantSeventh, tonic, cMajor, weights, StepContext())
+        assertEquals(-weights.seventhResolution, resolved.of(CostTerm.SEVENTH_RESOLUTION))
+    }
+
+    @Test
+    fun `a seventh chord that goes elsewhere is charged a little`() {
+        val deferred = HarmonyCost.transition(dominantSeventh, submediant, cMajor, weights, StepContext())
+        assertEquals(weights.seventhElsewhere, deferred.of(CostTerm.SEVENTH_RESOLUTION))
+    }
+
+    @Test
+    fun `a plain triad carries no seventh charge`() {
+        val plain = HarmonyCost.transition(dominant, tonic, cMajor, weights, StepContext())
+        assertEquals(0.0, plain.of(CostTerm.SEVENTH_RESOLUTION))
+    }
+
+    @Test
+    fun `an authentic close over the dominant seventh counts for more`() {
+        val withSeventh = HarmonyCost.transition(
+            dominantSeventh, tonic, cMajor, weights, StepContext(atPhraseEnd = true)
+        )
+        val withTriad = HarmonyCost.transition(
+            dominant, tonic, cMajor, weights, StepContext(atPhraseEnd = true)
+        )
+        assertEquals(-weights.cadenceAuthenticSeventh, withSeventh.of(CostTerm.CADENCE))
+        assertEquals(-weights.cadenceAuthentic, withTriad.of(CostTerm.CADENCE))
+        assertTrue(withSeventh.of(CostTerm.CADENCE) < withTriad.of(CostTerm.CADENCE))
     }
 
     @Test
