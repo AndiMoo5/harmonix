@@ -64,6 +64,20 @@ data class Key(val tonic: PitchClass, val mode: Mode = Mode.MAJOR) {
     /** True when [pitchClass] is one of the seven degrees, compared by sound. */
     fun contains(pitchClass: PitchClass): Boolean = scaleSemitones().contains(pitchClass.semitone)
 
+    /**
+     * The alteration the key signature gives each letter.
+     *
+     * A note written with exactly this alteration needs no accidental of its own.
+     * In harmonic minor the raised seventh is absent here by design: it is written
+     * with an accidental, not in the signature.
+     */
+    fun signatureAlterations(): Map<NoteLetter, Int> = buildMap {
+        for (degree in 1..7) {
+            val pitchClass = spelledDegree(degree, mode.signatureSemitones)
+            put(pitchClass.letter, pitchClass.alter)
+        }
+    }
+
     /** True when [pitchClass] is a degree with exactly this spelling. */
     fun containsSpelling(pitchClass: PitchClass): Boolean = (1..7).any { degree(it) == pitchClass }
 
