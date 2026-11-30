@@ -9,17 +9,50 @@ enum class TriadQuality(val label: String) {
 }
 
 /**
- * A diatonic triad, identified by its scale degree.
+ * The position of a triad: which of its notes the bass sings.
+ *
+ * The inverse of the figure-bass notation: 0 is the root position, 1 the first
+ * inversion with the third in the bass (the sixth chord), 2 the second inversion
+ * with the fifth in the bass (the six-four chord).
+ */
+enum class Inversion(val index: Int, val figure: String) {
+    ROOT(0, ""),
+    FIRST(1, "6"),
+    SECOND(2, "64");
+
+    /** True for the six-four chord, which elementary writing reserves for special uses. */
+    val isSecond: Boolean get() = this == SECOND
+
+    companion object {
+        /** The inversion at an index, rejecting anything outside 0..2. */
+        fun at(index: Int): Inversion =
+            entries.firstOrNull { it.index == index }
+                ?: throw IllegalArgumentException("A triad has no inversion $index.")
+    }
+}
+
+/**
+ * A diatonic triad in a given position.
  *
  * The chord notes are stacked from the key itself, so the qualities are correct
  * in every key and mode without a table of chords: in major the seventh degree
  * is diminished and in harmonic minor the third degree is augmented.
+ *
+ * @property inversion Which chord note the bass sings. Root position by default,
+ *   because that is the normal position of a triad; the sixth chord is the
+ *   ordinary exception, the six-four chord a special case.
  */
-data class Triad(val degree: Int) {
+data class Triad(val degree: Int, val inversion: Inversion = Inversion.ROOT) {
 
     init {
         require(degree in 1..7) { "A triad needs a degree between 1 and 7, was $degree." }
     }
+
+    /** Convenience constructor for an inversion given as its figure, 0, 1 or 2. */
+    constructor(degree: Int, inversion: Int) : this(degree, Inversion.at(inversion))
+
+    /** True when the bass sings the root. */
+    val isRootPosition: Boolean get() = inversion == Inversion.ROOT
 
     /** Root, third and fifth, spelled as written in [key]. */
     fun pitchClasses(key: Key): List<PitchClass> =
@@ -27,6 +60,9 @@ data class Triad(val degree: Int) {
 
     /** The root as a spelled pitch class. */
     fun root(key: Key): PitchClass = pitchClasses(key)[0]
+
+    /** The pitch class the bass has to sing in this position. */
+    fun bassPitchClass(key: Key): PitchClass = pitchClasses(key)[inversion.index]
 
     /** The quality, derived from the intervals above the root. */
     fun quality(key: Key): TriadQuality {
@@ -45,29 +81,56 @@ data class Triad(val degree: Int) {
     }
 
     /**
-     * The pitch class that four voices must double.
+     * The pitch classes four voices may double, most idiomatic first.
      *
-     * The root is doubled, except in a diminished triad: there the fifth is the
-     * unstable interval, so the third is doubled and the diminished fifth is not.
+     * In root position the root is doubled, except in a diminished triad, where
+     * the fifth is the unstable interval and the third is doubled instead.
+     *
+     * In the sixth chord the root or the fifth may be doubled and the third may
+     * not: the third is the bass, and doubling the bass would make the position
+     * ambiguous. A diminished sixth chord is again doubled on its third, which is
+     * the only note that is neither the leading tone nor a tritone.
+     *
+     * The leading tone is never doubled, in any position.
      */
-    fun doubledPitchClass(key: Key): PitchClass =
-        if (quality(key) == TriadQuality.DIMINISHED) pitchClasses(key)[1] else pitchClasses(key)[0]
+    fun doublingOptions(key: Key): List<PitchClass> {
+        val tones = pitchClasses(key)
+        val options = when {
+            quality(key) == TriadQuality.DIMINISHED -> listOf(tones[1])
+            isRootPosition -> listOf(tones[0])
+            else -> listOf(tones[0], tones[2])
+        }
+        val leadingTone = key.leadingTone
+        val allowed = if (leadingTone == null) {
+            options
+        } else {
+            options.filter { it.semitone != leadingTone.semitone }
+        }
+        return allowed.ifEmpty { options }
+    }
 
-    /** Roman-numeral label, e.g. `I`, `ii`, `V`, `vii` with a degree sign. */
+    /** The idiomatic doubling for this triad and position. */
+    fun doubledPitchClass(key: Key): PitchClass = doublingOptions(key).first()
+
+    /** The triad of the same degree in root position. */
+    fun asRootPosition(): Triad = if (isRootPosition) this else copy(inversion = Inversion.ROOT)
+
+    /** Roman-numeral label with the figure, e.g. `I`, `V6`, `vii°6`. */
     fun roman(key: Key): String {
         val numeral = ROMAN_NUMERALS[degree - 1]
-        return when (quality(key)) {
+        val body = when (quality(key)) {
             TriadQuality.MAJOR -> numeral
             TriadQuality.MINOR -> numeral.lowercase()
             TriadQuality.DIMINISHED -> numeral.lowercase() + "\u00b0"
             TriadQuality.AUGMENTED -> numeral + "+"
         }
+        return body + inversion.figure
     }
 
-    /** Roman numeral plus sounding root, e.g. `V (G)`. */
+    /** Roman numeral plus sounding root, e.g. `V6 (G)`. */
     fun symbol(key: Key): String = "${roman(key)} (${root(key).name})"
 
-    override fun toString(): String = degree.toString()
+    override fun toString(): String = "$degree" + inversion.figure
 
     private companion object {
         val ROMAN_NUMERALS = listOf("I", "II", "III", "IV", "V", "VI", "VII")

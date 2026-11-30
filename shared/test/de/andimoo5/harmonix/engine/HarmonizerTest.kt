@@ -1,6 +1,7 @@
 package de.andimoo5.harmonix.engine
 
 import de.andimoo5.harmonix.music.Duration
+import de.andimoo5.harmonix.music.Inversion
 import de.andimoo5.harmonix.music.Key
 import de.andimoo5.harmonix.music.Melody
 import de.andimoo5.harmonix.music.MelodyEvent
@@ -27,6 +28,121 @@ class HarmonizerTest {
         timeSignature = timeSignature,
         events = pitches.map { MelodyEvent(it, Duration.QUARTER) }
     )
+
+    @Test
+    fun `the itemised steps add up to the cost of the setting`() {
+        val melody = quarters(
+            cMajor, TimeSignature.COMMON,
+            p(NoteLetter.C, 5), p(NoteLetter.D, 5), p(NoteLetter.E, 5),
+            p(NoteLetter.F, 5), p(NoteLetter.G, 5), p(NoteLetter.C, 5)
+        )
+        val setting = harmonizer.harmonize(melody)
+        assertEquals(setting.voicings.size, setting.steps.size)
+        assertEquals(setting.cost, setting.steps.sumOf { it.total() }, 1e-9)
+    }
+
+    @Test
+    fun `one harmonizer can set melodies in different keys`() {
+        // Regression: the candidate cache once keyed only by pitch, so the second
+        // call reused chords from the first key and broke the hard rules.
+        val shared = Harmonizer()
+        val inC = quarters(
+            cMajor, TimeSignature.COMMON,
+            p(NoteLetter.C, 5), p(NoteLetter.D, 5), p(NoteLetter.E, 5), p(NoteLetter.C, 5)
+        )
+        val inA = quarters(
+            aMinor, TimeSignature.COMMON,
+            p(NoteLetter.A, 4), p(NoteLetter.B, 4), p(NoteLetter.C, 5), p(NoteLetter.A, 4)
+        )
+        val first = shared.harmonize(inC)
+        val second = shared.harmonize(inA)
+        assertEquals(emptyList(), first.violations)
+        assertEquals(emptyList(), second.violations)
+        assertEquals(aMinor.name, second.key.name)
+        for (voicing in second.voicings) {
+            assertEquals(
+                true,
+                voicing.triad.pitchClasses(aMinor).any { it.semitone == voicing.alto.pitchClass.semitone },
+                "alto ${voicing.alto.name} must belong to ${voicing.triad} in A minor"
+            )
+        }
+    }
+
+    @Test
+    fun `a setting opens and closes in root position on the tonic`() {
+        val melodies = listOf(
+            quarters(
+                cMajor, TimeSignature.COMMON,
+                p(NoteLetter.E, 5), p(NoteLetter.F, 5), p(NoteLetter.G, 5), p(NoteLetter.A, 5),
+                p(NoteLetter.G, 5), p(NoteLetter.F, 5), p(NoteLetter.D, 5), p(NoteLetter.C, 5)
+            ),
+            quarters(
+                aMinor, TimeSignature.COMMON,
+                p(NoteLetter.A, 4), p(NoteLetter.B, 4), p(NoteLetter.C, 5), p(NoteLetter.B, 4), p(NoteLetter.A, 4)
+            )
+        )
+        for (melody in melodies) {
+            val setting = harmonizer.harmonize(melody)
+            assertEquals(emptyList(), setting.violations, melody.key.name)
+            assertEquals(1, setting.voicings.first().triad.degree, melody.key.name)
+            assertEquals(1, setting.voicings.last().triad.degree, melody.key.name)
+            assertEquals(true, setting.voicings.first().triad.isRootPosition, melody.key.name)
+            assertEquals(true, setting.voicings.last().triad.isRootPosition, melody.key.name)
+        }
+    }
+
+    @Test
+    fun `a stepwise melody gets sixth chords to smooth the bass`() {
+        val melody = quarters(
+            cMajor, TimeSignature.COMMON,
+            p(NoteLetter.C, 5), p(NoteLetter.D, 5), p(NoteLetter.E, 5),
+            p(NoteLetter.F, 5), p(NoteLetter.G, 5), p(NoteLetter.A, 5), p(NoteLetter.C, 6)
+        )
+        val setting = harmonizer.harmonize(melody)
+        assertEquals(emptyList(), setting.violations)
+        assertTrue(
+            setting.voicings.any { !it.triad.isRootPosition },
+            "a stepwise soprano should be accompanied by at least one sixth chord"
+        )
+    }
+
+    @Test
+    fun `a root-position vocabulary never produces an inversion`() {
+        val rootPositionOnly = Harmonizer(inversions = setOf(Inversion.ROOT))
+        val melody = quarters(
+            cMajor, TimeSignature.COMMON,
+            p(NoteLetter.C, 5), p(NoteLetter.D, 5), p(NoteLetter.E, 5),
+            p(NoteLetter.F, 5), p(NoteLetter.G, 5), p(NoteLetter.C, 5)
+        )
+        val setting = rootPositionOnly.harmonize(melody)
+        assertEquals(emptyList(), setting.violations)
+        assertTrue(setting.voicings.all { it.triad.isRootPosition })
+    }
+
+    @Test
+    fun `the bass always sings the note its position declares`() {
+        val melody = quarters(
+            cMajor, TimeSignature.COMMON,
+            p(NoteLetter.E, 5), p(NoteLetter.D, 5), p(NoteLetter.C, 5), p(NoteLetter.D, 5),
+            p(NoteLetter.E, 5), p(NoteLetter.F, 5), p(NoteLetter.G, 5), p(NoteLetter.C, 5)
+        )
+        val setting = harmonizer.harmonize(melody)
+        assertEquals(emptyList(), setting.violations)
+        for (voicing in setting.voicings) {
+            val expected = voicing.triad.bassPitchClass(cMajor)
+            assertEquals(expected.semitone, voicing.bass.pitchClass.semitone, "${voicing.triad} bass")
+        }
+    }
+
+    @Test
+    fun `the report names the inversions with their figures`() {
+        val melody = quarters(
+            cMajor, TimeSignature.COMMON,
+            p(NoteLetter.C, 5), p(NoteLetter.D, 5), p(NoteLetter.E, 5), p(NoteLetter.C, 5)
+        )
+        val text = harmonizer.harmonize(melody).report()
+        assertTrue(text.contains("I"))
+    }
 
     @Test
     fun `a major melody is set without breaking a hard rule`() {

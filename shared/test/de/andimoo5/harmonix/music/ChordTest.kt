@@ -68,6 +68,41 @@ class ChordTest {
     }
 
     @Test
+    fun `an inversion names the note the bass has to sing`() {
+        assertEquals("C", Triad(1).bassPitchClass(cMajor).name)
+        assertEquals("E", Triad(1, Inversion.FIRST).bassPitchClass(cMajor).name)
+        assertEquals("G", Triad(1, Inversion.SECOND).bassPitchClass(cMajor).name)
+        assertEquals("G", Triad(5).bassPitchClass(cMajor).name)
+        assertEquals("B", Triad(5, Inversion.FIRST).bassPitchClass(cMajor).name)
+    }
+
+    @Test
+    fun `a sixth chord may double root or fifth but never the third`() {
+        assertEquals(listOf("C", "G"), Triad(1, Inversion.FIRST).doublingOptions(cMajor).map { it.name })
+        assertEquals(listOf("C"), Triad(1).doublingOptions(cMajor).map { it.name })
+        // V6 = B D G: the leading tone B is barred by the general rule, not by the position.
+        assertEquals(listOf("G", "D"), Triad(5, Inversion.FIRST).doublingOptions(cMajor).map { it.name })
+    }
+
+    @Test
+    fun `figures appear in the roman numeral`() {
+        assertEquals("I", Triad(1).roman(cMajor))
+        assertEquals("I6", Triad(1, Inversion.FIRST).roman(cMajor))
+        assertEquals("V6", Triad(5, Inversion.FIRST).roman(cMajor))
+        assertEquals("vii\u00b06", Triad(7, Inversion.FIRST).roman(cMajor))
+        assertEquals("i6", Triad(1, Inversion.FIRST).roman(aHarmonicMinor))
+        assertEquals("V64", Triad(5, Inversion.SECOND).roman(cMajor))
+    }
+
+    @Test
+    fun `positions differ as chords and share a degree`() {
+        assertEquals(false, Triad(1) == Triad(1, Inversion.FIRST))
+        assertEquals(Triad(1), Triad(1, Inversion.FIRST).asRootPosition())
+        assertEquals(true, Triad(1, Inversion.FIRST).isRootPosition.not())
+        assertEquals(true, Triad(1).isRootPosition)
+    }
+
+    @Test
     fun `every diatonic triad stacks two thirds`() {
         for (degree in 1..7) {
             val triad = Triad(degree)

@@ -1,5 +1,6 @@
 package de.andimoo5.harmonix.engine
 
+import de.andimoo5.harmonix.music.Inversion
 import de.andimoo5.harmonix.music.Key
 import de.andimoo5.harmonix.music.NoteLetter
 import de.andimoo5.harmonix.music.Pitch
@@ -100,8 +101,76 @@ class CostTest {
     @Test
     fun `the seventh degree in root position is charged`() {
         val seventh = voicing(7, p(NoteLetter.D, 5), p(NoteLetter.B, 4), p(NoteLetter.F, 4), p(NoteLetter.D, 4))
-        val cost = HarmonyCost.transition(tonic, seventh, cMajor, weights, StepContext())
+        val cost = HarmonyCost.chord(seventh, cMajor, weights)
         assertEquals(weights.seventhDegreeRoot, cost.of(CostTerm.SEVENTH_DEGREE_ROOT))
+    }
+
+    @Test
+    fun `the seventh degree in first inversion is not charged`() {
+        val seventh = SatbVoicing(
+            p(NoteLetter.B, 4), p(NoteLetter.F, 4), p(NoteLetter.D, 4), p(NoteLetter.D, 3),
+            Triad(7, Inversion.FIRST)
+        )
+        assertEquals(0.0, HarmonyCost.chord(seventh, cMajor, weights).of(CostTerm.SEVENTH_DEGREE_ROOT))
+    }
+
+    @Test
+    fun `doubling a chord note other than the idiomatic one is charged`() {
+        // I6 with the fifth doubled instead of the root is legal but not the first choice.
+        val doubledFifth = SatbVoicing(
+            p(NoteLetter.G, 4), p(NoteLetter.C, 4), p(NoteLetter.G, 3), p(NoteLetter.E, 3),
+            Triad(1, Inversion.FIRST)
+        )
+        val cost = HarmonyCost.chord(doubledFifth, cMajor, weights)
+        assertEquals(weights.unidiomaticDoubling, cost.of(CostTerm.DOUBLING))
+
+        val doubledRoot = SatbVoicing(
+            p(NoteLetter.G, 5), p(NoteLetter.C, 5), p(NoteLetter.C, 4), p(NoteLetter.E, 3),
+            Triad(1, Inversion.FIRST)
+        )
+        assertEquals("C", HarmonyCost.doubledPitchClass(doubledRoot)?.name)
+        assertEquals(0.0, HarmonyCost.chord(doubledRoot, cMajor, weights).of(CostTerm.DOUBLING))
+    }
+
+    @Test
+    fun `a sixth chord entered or left by a wide leap is charged`() {
+        // I6 with E in the bass, then IV with the bass a fifth below.
+        val sixth = SatbVoicing(
+            p(NoteLetter.G, 4), p(NoteLetter.C, 4), p(NoteLetter.G, 3), p(NoteLetter.E, 3),
+            Triad(1, Inversion.FIRST)
+        )
+        val jumped = SatbVoicing(
+            p(NoteLetter.C, 5), p(NoteLetter.A, 4), p(NoteLetter.F, 4), p(NoteLetter.A, 2),
+            Triad(4)
+        )
+        val cost = HarmonyCost.transition(sixth, jumped, cMajor, weights, StepContext())
+        assertEquals(weights.sixthChordLeap, cost.of(CostTerm.SIXTH_CHORD_LEAP))
+    }
+
+    @Test
+    fun `a static bass under a changing harmony is charged`() {
+        // I -> IV64 over a held C in the bass.
+        val tonicLow = SatbVoicing(
+            p(NoteLetter.C, 5), p(NoteLetter.G, 4), p(NoteLetter.C, 4), p(NoteLetter.C, 3),
+            Triad(1)
+        )
+        val held = SatbVoicing(
+            p(NoteLetter.A, 4), p(NoteLetter.F, 4), p(NoteLetter.C, 4), p(NoteLetter.C, 3),
+            Triad(4, Inversion.SECOND)
+        )
+        val cost = HarmonyCost.transition(tonicLow, held, cMajor, weights, StepContext())
+        assertEquals(weights.staticBass, cost.of(CostTerm.STATIC_BASS))
+    }
+
+    @Test
+    fun `a repeated melody note wants a new harmony, not just a new position`() {
+        val sixth = SatbVoicing(
+            p(NoteLetter.G, 4), p(NoteLetter.C, 4), p(NoteLetter.G, 3), p(NoteLetter.E, 3),
+            Triad(1, Inversion.FIRST)
+        )
+        val cost = HarmonyCost.transition(tonic, sixth, cMajor, weights, StepContext(melodyRepeats = true))
+        // The degree is unchanged, so the melody still gets no fresh harmony.
+        assertEquals(weights.melodyReattack, cost.of(CostTerm.MELODY_REATTACK))
     }
 
     @Test
@@ -110,6 +179,16 @@ class CostTest {
         assertEquals(0.0, HarmonyCost.opening(tonic, weights).of(CostTerm.OPENING))
         assertEquals(weights.finalNonTonic, HarmonyCost.final(dominant, weights).of(CostTerm.FINAL))
         assertEquals(0.0, HarmonyCost.final(tonic, weights).of(CostTerm.FINAL))
+    }
+
+    @Test
+    fun `the opening and the close prefer root position`() {
+        val sixth = SatbVoicing(
+            p(NoteLetter.G, 4), p(NoteLetter.C, 4), p(NoteLetter.G, 3), p(NoteLetter.E, 3),
+            Triad(1, Inversion.FIRST)
+        )
+        assertEquals(weights.openingNotRootPosition, HarmonyCost.opening(sixth, weights).of(CostTerm.OPENING))
+        assertEquals(weights.finalNotRootPosition, HarmonyCost.final(sixth, weights).of(CostTerm.FINAL))
     }
 
     @Test

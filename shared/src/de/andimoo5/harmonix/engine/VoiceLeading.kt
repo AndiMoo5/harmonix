@@ -61,16 +61,21 @@ data class NotAChordTone(val voice: Voice, val pitch: Pitch, val triad: Triad) :
 }
 
 /**
- * The bass does not take the root of the triad.
+ * The bass does not sing the note this position of the triad requires.
  *
- * The vocabulary of this version is limited to root-position triads, so a third
- * or a fifth in the bass is not a first inversion to be judged on its merits, it
- * is outside the vocabulary entirely.
+ * A triad with the third in the bass is a sixth chord and must be declared as
+ * one: the bass note is what fixes the position, so a chord whose bass disagrees
+ * with its declared inversion is not a poorly voiced sixth chord, it is no chord
+ * of the vocabulary at all.
  */
-data class BassNotRoot(val bass: Pitch, val root: PitchClass) : RuleViolation {
+data class WrongBassPosition(
+    val bass: Pitch,
+    val expected: PitchClass,
+    val triad: Triad
+) : RuleViolation {
     override val rule: Rule get() = Rule.BASS_POSITION
     override val description: String
-        get() = "the bass sings ${bass.name}, but ${root.name} is the root of this triad"
+        get() = "the bass sings ${bass.name}, but $triad puts ${expected.name} in the bass"
 }
 
 /** The doubled pitch class is not the one this triad calls for. */
@@ -188,8 +193,10 @@ object VoiceLeading {
             }
         }
 
-        val root = voicing.triad.root(key)
-        if (voicing.bass.pitchClass.semitone != root.semitone) out += BassNotRoot(voicing.bass, root)
+        val expectedBass = voicing.triad.bassPitchClass(key)
+        if (voicing.bass.pitchClass.semitone != expectedBass.semitone) {
+            out += WrongBassPosition(voicing.bass, expectedBass, voicing.triad)
+        }
 
         val doubling = checkDoubling(voicing, key)
         if (doubling != null) out += doubling
@@ -198,8 +205,8 @@ object VoiceLeading {
     }
 
     /**
-     * Verifies that exactly one chord note is doubled and that it is the one the
-     * triad calls for.
+     * Verifies that exactly one chord note is doubled and that it is one the
+     * triad may double in this position.
      *
      * A doubled leading tone is reported on its own, because that mistake has a
      * name and a reason of its own: the leading tone has to rise, and two voices
@@ -220,11 +227,13 @@ object VoiceLeading {
             if (holders.size > 1) return DoubledLeadingTone(leadingTone, holders)
         }
 
-        val expected = voicing.triad.doubledPitchClass(key)
+        val options = voicing.triad.doublingOptions(key)
         val doubled = counts.entries.singleOrNull { it.value.size == 2 }?.key
         val missing = counts.entries.any { it.value.isEmpty() }
-        if (missing || doubled == null) return WrongDoubling(doubled, expected)
-        if (doubled.semitone != expected.semitone) return WrongDoubling(doubled, expected)
+        if (missing || doubled == null) return WrongDoubling(doubled, options.first())
+        if (options.none { it.semitone == doubled.semitone }) {
+            return WrongDoubling(doubled, options.first())
+        }
         return null
     }
 

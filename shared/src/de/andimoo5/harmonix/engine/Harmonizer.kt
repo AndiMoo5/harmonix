@@ -1,6 +1,7 @@
 package de.andimoo5.harmonix.engine
 
 import de.andimoo5.harmonix.music.Accent
+import de.andimoo5.harmonix.music.Inversion
 import de.andimoo5.harmonix.music.Key
 import de.andimoo5.harmonix.music.Melody
 import de.andimoo5.harmonix.music.Pitch
@@ -89,14 +90,24 @@ data class Harmonization(
 class Harmonizer(
     private val weights: Weights = Weights(),
     private val ranges: VoiceRanges = VoiceRanges(),
-    private val spacing: Spacing = Spacing.choral
+    private val spacing: Spacing = Spacing.choral,
+    /** Which positions of a triad the vocabulary contains. */
+    private val inversions: Set<Inversion> = setOf(Inversion.ROOT, Inversion.FIRST)
 ) {
 
-    private val candidateCache = HashMap<Pitch, List<SatbVoicing>>()
+    /**
+     * Cache of legal chords per written soprano note **and** key.
+     *
+     * The key belongs in the identity: the same soprano note has entirely
+     * different chords in C major and A minor, and a cache keyed by pitch alone
+     * would hand back chords of the previous key.
+     */
+    private val candidateCache = HashMap<Pair<Pitch, Key>, List<SatbVoicing>>()
 
     /** Harmonizes [melody] in its own key and metre. */
     fun harmonize(melody: Melody): Harmonization {
         require(melody.soundingNotes.isNotEmpty()) { "The melody contains no notes." }
+        require(inversions.isNotEmpty()) { "The vocabulary needs at least one triad position." }
 
         val warnings = ArrayList<String>()
         val notes = fitSopranoRange(melody.soundingNotes, warnings)
@@ -112,26 +123,13 @@ class Harmonizer(
 
         val lastIndex = notes.lastIndex
         val closing = notes[lastIndex].pitch
-        if (candidates[lastIndex].none { it.triad.degree == 1 }) {
+        if (candidates[lastIndex].none { it.triad.degree == 1 && it.triad.isRootPosition }) {
             warnings += "The melody ends on ${closing.name}, which is not part of the tonic triad of " +
                 "${key.name}; the setting cannot close on the tonic."
         }
 
         val path = search(notes, candidates, key, metre)
-        val steps = ArrayList<CostBreakdown>(path.size)
-        steps += HarmonyCost.opening(path.first(), weights)
-        for (index in 1 until path.size) {
-            val leapBefore = if (index > 1) BassLeap.between(path[index - 2], path[index - 1]) else BassLeap.NONE
-            val context = StepContext(
-                strongBeat = metre.accentAt(notes[index].start) == Accent.STRONG,
-                melodyRepeats = notes[index].pitch == notes[index - 1].pitch,
-                isFinal = index == lastIndex,
-                previousBassLeap = leapBefore
-            )
-            steps += HarmonyCost.transition(path[index - 1], path[index], key, weights, context)
-        }
-        steps += HarmonyCost.final(path.last(), weights)
-
+        val steps = describeSteps(notes, path, key, metre)
         val violations = VoiceLeading.check(path, key, ranges, spacing)
         val total = steps.sumOf { it.total() }
 
@@ -147,6 +145,46 @@ class Harmonizer(
         )
     }
 
+    /**
+     * Recomputes the itemised cost of a finished path.
+     *
+     * Entry `i` holds every charge that belongs to the chord at `i`: the step that
+     * led to it, its own doubling cost and, for the last chord, the closing cost. The
+     * sum of the entries is the cost of the whole setting, exactly as the search
+     * counted it.
+     */
+    private fun describeSteps(
+        notes: List<SoundingNote>,
+        path: List<SatbVoicing>,
+        key: Key,
+        metre: TimeSignature
+    ): List<CostBreakdown> {
+        val steps = ArrayList<CostBreakdown>(path.size)
+        for (index in path.indices) {
+            var step = if (index == 0) {
+                HarmonyCost.opening(path[0], weights)
+            } else {
+                val leapBefore = if (index > 1) BassLeap.between(path[index - 2], path[index - 1]) else BassLeap.NONE
+                HarmonyCost.transition(
+                    path[index - 1],
+                    path[index],
+                    key,
+                    weights,
+                    StepContext(
+                        strongBeat = metre.accentAt(notes[index].start) == Accent.STRONG,
+                        melodyRepeats = notes[index].pitch == notes[index - 1].pitch,
+                        isFinal = index == path.lastIndex,
+                        previousBassLeap = leapBefore
+                    )
+                )
+            }
+            step = step.plus(HarmonyCost.chord(path[index], key, weights))
+            if (index == path.lastIndex) step = step.plus(HarmonyCost.final(path[index], weights))
+            steps += step
+        }
+        return steps
+    }
+
     // ------------------------------------------------------------------
     // Search
     // ------------------------------------------------------------------
@@ -154,9 +192,8 @@ class Harmonizer(
     /**
      * Exact shortest-path search over the layers of candidate chords.
      *
-     * The chord of the last melody note is restricted to the tonic whenever the
-     * melody allows it, so a setting closes properly without having to hope that
-     * the cost function prefers it.
+     * The arrays of a layer are sized by its own candidate list, so the search
+     * never compares chords of different layers by index.
      */
     private fun search(
         notes: List<SoundingNote>,
@@ -169,9 +206,10 @@ class Harmonizer(
         val first = Layer(firstNotes)
         val singleNote = notes.size == 1
         for (index in firstNotes.indices) {
-            val opening = HarmonyCost.opening(firstNotes[index], weights).total()
-            val closing = if (singleNote) HarmonyCost.final(firstNotes[index], weights).total() else 0.0
-            first.best[BassLeap.NONE.ordinal][index] = opening + closing
+            var cost = HarmonyCost.opening(firstNotes[index], weights).total()
+            cost += HarmonyCost.chord(firstNotes[index], key, weights).total()
+            if (singleNote) cost += HarmonyCost.final(firstNotes[index], weights).total()
+            first.best[BassLeap.NONE.ordinal][index] = cost
         }
         layers += first
 
@@ -181,12 +219,19 @@ class Harmonizer(
             val isFinal = index == notes.lastIndex
             val strongBeat = metre.accentAt(notes[index].start) == Accent.STRONG
             val melodyRepeats = notes[index].pitch == notes[index - 1].pitch
-            val finalCosts = if (isFinal) candidates[index].map { HarmonyCost.final(it, weights).total() } else null
+            // Everything that belongs to the chord itself is constant across the
+            // predecessors, so it is computed once per candidate.
+            val ownedCosts = DoubleArray(candidates[index].size) { position ->
+                val next = candidates[index][position]
+                var own = HarmonyCost.chord(next, key, weights).total()
+                if (isFinal) own += HarmonyCost.final(next, weights).total()
+                own
+            }
 
             for (previousIndex in previousLayer.candidates.indices) {
                 val previous = previousLayer.candidates[previousIndex]
                 for (nextIndex in layer.candidates.indices) {
-                    val next = layer.candidates[nextIndex]
+                    val next = candidates[index][nextIndex]
                     if (VoiceLeading.checkTransition(previous, next, key).isNotEmpty()) continue
                     val leap = BassLeap.between(previous, next)
                     for (flag in BassLeap.entries) {
@@ -199,7 +244,7 @@ class Harmonizer(
                             previousBassLeap = flag
                         )
                         val step = HarmonyCost.transition(previous, next, key, weights, context).total()
-                        val total = base + step + (finalCosts?.get(nextIndex) ?: 0.0)
+                        val total = base + step + ownedCosts[nextIndex]
                         if (total < layer.best[leap.ordinal][nextIndex]) {
                             layer.best[leap.ordinal][nextIndex] = total
                             layer.back[leap.ordinal][nextIndex] =
@@ -260,39 +305,47 @@ class Harmonizer(
     // Candidates
     // ------------------------------------------------------------------
 
-    /** All legal chords that put [soprano] on top, cached per written pitch. */
+    /** All legal chords that put [soprano] on top, cached per written pitch and key. */
     private fun candidatesFor(soprano: Pitch, key: Key): List<SatbVoicing> =
-        candidateCache.getOrPut(soprano) { buildCandidates(soprano, key) }
+        candidateCache.getOrPut(soprano to key) { buildCandidates(soprano, key) }
 
     private fun buildCandidates(soprano: Pitch, key: Key): List<SatbVoicing> {
-        val out = ArrayList<SatbVoicing>(64)
+        val out = ArrayList<SatbVoicing>(96)
         for (degree in 1..7) {
-            val triad = Triad(degree)
-            if (triad.quality(key) == TriadQuality.AUGMENTED) continue
-            val tones = triad.pitchClasses(key)
-            if (tones.none { it.semitone == soprano.pitchClass.semitone }) continue
+            for (inversion in inversions) {
+                val triad = Triad(degree, inversion)
+                if (triad.quality(key) == TriadQuality.AUGMENTED) continue
+                val tones = triad.pitchClasses(key)
+                if (tones.none { it.semitone == soprano.pitchClass.semitone }) continue
 
-            val altos = pitchesIn(ranges.alto, tones)
-            val tenors = pitchesIn(ranges.tenor, tones)
-            val basses = pitchesIn(ranges.bass, tones)
+                val altos = pitchesIn(ranges.alto, tones)
+                val tenors = pitchesIn(ranges.tenor, tones)
+                val basses = pitchesIn(ranges.bass, tones)
 
-            for (alto in altos) {
-                if (alto.midi >= soprano.midi) continue
-                if (soprano.midi - alto.midi > spacing.maxUpperInterval) continue
-                for (tenor in tenors) {
-                    if (tenor.midi >= alto.midi) continue
-                    if (alto.midi - tenor.midi > spacing.maxUpperInterval) continue
-                    for (bass in basses) {
-                        if (bass.midi >= tenor.midi) continue
-                        if (tenor.midi - bass.midi > spacing.maxBassInterval) continue
-                        val voicing = SatbVoicing(soprano, alto, tenor, bass, triad)
-                        if (VoiceLeading.checkChord(voicing, key, ranges, spacing).isEmpty()) out += voicing
+                for (alto in altos) {
+                    if (alto.midi >= soprano.midi) continue
+                    if (soprano.midi - alto.midi > spacing.maxUpperInterval) continue
+                    for (tenor in tenors) {
+                        if (tenor.midi >= alto.midi) continue
+                        if (alto.midi - tenor.midi > spacing.maxUpperInterval) continue
+                        for (bass in basses) {
+                            if (bass.midi >= tenor.midi) continue
+                            if (tenor.midi - bass.midi > spacing.maxBassInterval) continue
+                            val voicing = SatbVoicing(soprano, alto, tenor, bass, triad)
+                            if (VoiceLeading.checkChord(voicing, key, ranges, spacing).isEmpty()) out += voicing
+                        }
                     }
                 }
             }
         }
         return out.sortedWith(
-            compareBy({ it.triad.degree }, { it.bass.midi }, { it.tenor.midi }, { it.alto.midi })
+            compareBy(
+                { it.triad.degree },
+                { it.triad.inversion.index },
+                { it.bass.midi },
+                { it.tenor.midi },
+                { it.alto.midi }
+            )
         )
     }
 

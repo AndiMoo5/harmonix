@@ -1,5 +1,6 @@
 package de.andimoo5.harmonix.engine
 
+import de.andimoo5.harmonix.music.Inversion
 import de.andimoo5.harmonix.music.Key
 import de.andimoo5.harmonix.music.Mode
 import de.andimoo5.harmonix.music.NoteLetter
@@ -75,10 +76,52 @@ class VoiceLeadingTest {
     }
 
     @Test
-    fun `a bass that does not take the root is rejected`() {
-        // Root position only: the same chord with the third in the bass is outside the vocabulary.
-        val firstInversion = voicing(1, p(NoteLetter.G, 4), p(NoteLetter.E, 4), p(NoteLetter.C, 4), p(NoteLetter.E, 3))
-        assertTrue(VoiceLeading.checkChord(firstInversion, cMajor, ranges, spacing).any { it is BassNotRoot })
+    fun `a bass that contradicts the declared position is rejected`() {
+        // Declared as root position, but the third is in the bass.
+        val mismatched = voicing(1, p(NoteLetter.G, 4), p(NoteLetter.E, 4), p(NoteLetter.C, 4), p(NoteLetter.E, 3))
+        assertTrue(VoiceLeading.checkChord(mismatched, cMajor, ranges, spacing).any { it is WrongBassPosition })
+    }
+
+    @Test
+    fun `a sixth chord with the third in the bass is accepted`() {
+        // I6 = C E G with E in the bass, the fifth doubled.
+        val sixth = SatbVoicing(
+            p(NoteLetter.G, 4), p(NoteLetter.C, 4), p(NoteLetter.G, 3), p(NoteLetter.E, 3),
+            Triad(1, Inversion.FIRST)
+        )
+        assertEquals(emptyList(), VoiceLeading.checkChord(sixth, cMajor, ranges, spacing))
+    }
+
+    @Test
+    fun `a sixth chord must not double its third`() {
+        // I6 = E G C with the bass E; doubling E would treble the bass note.
+        val doubledThird = SatbVoicing(
+            p(NoteLetter.C, 5), p(NoteLetter.G, 4), p(NoteLetter.E, 4), p(NoteLetter.E, 3),
+            Triad(1, Inversion.FIRST)
+        )
+        val violation = VoiceLeading.checkChord(doubledThird, cMajor, ranges, spacing)
+            .filterIsInstance<WrongDoubling>()
+        assertEquals(1, violation.size)
+    }
+
+    @Test
+    fun `a sixth chord may double its fifth`() {
+        // I6 with G doubled instead of the root is allowed, only the third is barred.
+        val doubledFifth = SatbVoicing(
+            p(NoteLetter.C, 5), p(NoteLetter.G, 4), p(NoteLetter.G, 3), p(NoteLetter.E, 3),
+            Triad(1, Inversion.FIRST)
+        )
+        assertEquals(emptyList(), VoiceLeading.checkChord(doubledFifth, cMajor, ranges, spacing))
+    }
+
+    @Test
+    fun `the diminished sixth chord doubles its third`() {
+        // vii°6 in C major = B D F with D in the bass; the third above B is D.
+        val seventh = SatbVoicing(
+            p(NoteLetter.B, 4), p(NoteLetter.F, 4), p(NoteLetter.D, 4), p(NoteLetter.D, 3),
+            Triad(7, Inversion.FIRST)
+        )
+        assertEquals(emptyList(), VoiceLeading.checkChord(seventh, cMajor, ranges, spacing))
     }
 
     @Test

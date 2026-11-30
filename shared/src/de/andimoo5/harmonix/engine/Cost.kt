@@ -1,6 +1,8 @@
 package de.andimoo5.harmonix.engine
 
+import de.andimoo5.harmonix.music.Inversion
 import de.andimoo5.harmonix.music.Key
+import de.andimoo5.harmonix.music.PitchClass
 import de.andimoo5.harmonix.music.Triad
 import kotlin.math.abs
 
@@ -20,7 +22,10 @@ enum class CostTerm(val label: String) {
     OPENING("opening chord"),
     FINAL("final chord"),
     LEADING_TONE("leading tone in the melody"),
-    SEVENTH_DEGREE_ROOT("seventh degree in root position")
+    SEVENTH_DEGREE_ROOT("seventh degree in root position"),
+    DOUBLING("unidiomatic doubling"),
+    SIXTH_CHORD_LEAP("sixth chord left or entered by leap"),
+    STATIC_BASS("bass repeats while the harmony changes")
 }
 
 /**
@@ -45,6 +50,21 @@ class CostBreakdown {
 
     /** The charge recorded for one term. */
     fun of(term: CostTerm): Double = terms[term] ?: 0.0
+
+    /** Folds another breakdown into this one, term by term. */
+    fun absorb(other: CostBreakdown) {
+        for ((term, value) in other.entries()) add(term, value)
+    }
+
+    /** A copy holding this breakdown and another one added to it. */
+    fun plus(other: CostBreakdown): CostBreakdown =
+        CostBreakdown().also {
+            it.absorb(this)
+            it.absorb(other)
+        }
+
+    /** The recorded terms, for copying. */
+    fun entries(): Map<CostTerm, Double> = terms.toMap()
 
     /** The charges that actually occurred, largest effect first. */
     fun explain(): List<Pair<CostTerm, Double>> =
@@ -122,13 +142,29 @@ data class Weights(
     /** Small cost for a chord change on a weak beat. */
     val weakBeatChange: Double = 1.0,
     /** Cost of opening on a chord other than the tonic. */
-    val openingNonTonic: Double = 6.0,
+    val openingNonTonic: Double = 12.0,
+    /** Cost of opening on a sixth chord instead of a root position. */
+    val openingNotRootPosition: Double = 8.0,
     /** Cost of a final chord other than the tonic. */
     val finalNonTonic: Double = 60.0,
+    /**
+     * Cost of a final chord that is not in root position.
+     *
+     * A setting closes on the tonic in root position; a closing sixth chord sounds
+     * unresolved. The charge is high enough to be effectively a prohibition, but it
+     * stays a charge so that a melody which admits nothing else still gets a setting.
+     */
+    val finalNotRootPosition: Double = 60.0,
     /** Cost of leaving the leading tone unresolved in the melody. */
     val leadingToneInSoprano: Double = 40.0,
     /** Cost of the seventh degree in root position; the textbook prefers its first inversion. */
-    val seventhDegreeRoot: Double = 8.0
+    val seventhDegreeRoot: Double = 8.0,
+    /** Cost of doubling a chord note other than the idiomatic one. */
+    val unidiomaticDoubling: Double = 3.0,
+    /** Cost when the bass enters or leaves a sixth chord by a leap wider than a third. */
+    val sixthChordLeap: Double = 4.0,
+    /** Cost when the bass repeats while the harmony changes underneath. */
+    val staticBass: Double = 5.0
 )
 
 /** What the harmonizer knows about a step besides the two chords. */
@@ -169,9 +205,10 @@ object HarmonyCost {
         context: StepContext
     ): CostBreakdown {
         val cost = CostBreakdown()
-        val chordChanges = previous.triad != next.triad
+        val harmonyChanges = previous.triad.degree != next.triad.degree
+        val voicingChanges = previous.triad != next.triad
 
-        if (chordChanges) {
+        if (voicingChanges) {
             for (voice in Voice.entries) {
                 if (previous.midi(voice) == next.midi(voice)) cost.add(CostTerm.COMMON_TONES, -weights.commonTone)
             }
@@ -212,25 +249,63 @@ object HarmonyCost {
         cost.add(CostTerm.FUNCTION, functionCost(previous.triad.degree, next.triad.degree, weights))
         cost.add(CostTerm.ROOT_MOTION, rootMotionCost(previous.triad, next.triad, weights))
 
-        if (context.melodyRepeats && !chordChanges) {
+        if (context.melodyRepeats && !harmonyChanges) {
             cost.add(CostTerm.MELODY_REATTACK, weights.melodyReattack)
         }
-        if (chordChanges && !context.strongBeat) {
+        if (harmonyChanges && !context.strongBeat) {
             cost.add(CostTerm.WEAK_BEAT_CHANGE, weights.weakBeatChange)
         }
 
-        if (next.triad.degree == 7) cost.add(CostTerm.SEVENTH_DEGREE_ROOT, weights.seventhDegreeRoot)
+        // A sixth chord belongs in a stepwise or third-wise bass: a wide leap in or
+        // out of it turns the inversion into a makeshift and loses the position.
+        if ((previous.triad.inversion == Inversion.FIRST || next.triad.inversion == Inversion.FIRST) &&
+            abs(bassMove) > 4
+        ) {
+            cost.add(CostTerm.SIXTH_CHORD_LEAP, weights.sixthChordLeap)
+        }
+
+        // The bass repeating while the harmony changes leaves the lowest voice
+        // standing still and the chords floating above it.
+        if (harmonyChanges && bassMove == 0) {
+            cost.add(CostTerm.STATIC_BASS, weights.staticBass)
+        }
 
         addLeadingToneCost(previous, next, key, weights, cost)
 
         return cost
     }
 
+    /**
+     * Cost of a chord on its own, independent of what came before.
+     *
+     * This is charged once per chord and covers everything that only depends on
+     * the chord itself: the doubling and the position of the seventh degree.
+     */
+    fun chord(voicing: SatbVoicing, key: Key, weights: Weights): CostBreakdown {
+        val cost = CostBreakdown()
+        val doubled = doubledPitchClass(voicing)
+        val idiomatic = voicing.triad.doubledPitchClass(key)
+        if (doubled != null && doubled.semitone != idiomatic.semitone) {
+            cost.add(CostTerm.DOUBLING, weights.unidiomaticDoubling)
+        }
+        if (voicing.triad.degree == 7 && voicing.triad.isRootPosition) {
+            cost.add(CostTerm.SEVENTH_DEGREE_ROOT, weights.seventhDegreeRoot)
+        }
+        return cost
+    }
+
+    /** The pitch class a chord doubles, or `null` when none or several are doubled. */
+    fun doubledPitchClass(voicing: SatbVoicing): PitchClass? {
+        val byPitch = Voice.entries.groupBy { voicing.pitch(it).pitchClass.semitone }
+        val doubledVoice = byPitch.entries.singleOrNull { it.value.size == 2 }?.value?.first() ?: return null
+        return voicing.pitch(doubledVoice).pitchClass
+    }
+
     /** Cost of the opening chord, judged on its own. */
     fun opening(voicing: SatbVoicing, weights: Weights): CostBreakdown {
         val cost = CostBreakdown()
         if (voicing.triad.degree != 1) cost.add(CostTerm.OPENING, weights.openingNonTonic)
-        if (voicing.triad.degree == 7) cost.add(CostTerm.SEVENTH_DEGREE_ROOT, weights.seventhDegreeRoot)
+        if (!voicing.triad.isRootPosition) cost.add(CostTerm.OPENING, weights.openingNotRootPosition)
         return cost
     }
 
@@ -238,6 +313,7 @@ object HarmonyCost {
     fun final(voicing: SatbVoicing, weights: Weights): CostBreakdown {
         val cost = CostBreakdown()
         if (voicing.triad.degree != 1) cost.add(CostTerm.FINAL, weights.finalNonTonic)
+        if (!voicing.triad.isRootPosition) cost.add(CostTerm.FINAL, weights.finalNotRootPosition)
         return cost
     }
 
