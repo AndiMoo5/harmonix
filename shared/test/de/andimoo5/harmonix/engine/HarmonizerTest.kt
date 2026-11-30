@@ -42,6 +42,112 @@ class HarmonizerTest {
     }
 
     @Test
+    fun `a melody with a rest is set as two phrases`() {
+        val melody = Melody(
+            key = cMajor,
+            timeSignature = TimeSignature.COMMON,
+            events = listOf(
+                MelodyEvent(p(NoteLetter.C, 5), Duration.QUARTER),
+                MelodyEvent(p(NoteLetter.D, 5), Duration.QUARTER),
+                MelodyEvent(p(NoteLetter.E, 5), Duration.QUARTER),
+                MelodyEvent(p(NoteLetter.F, 5), Duration.QUARTER),
+                MelodyEvent(null, Duration.QUARTER),
+                MelodyEvent(p(NoteLetter.E, 5), Duration.QUARTER),
+                MelodyEvent(p(NoteLetter.D, 5), Duration.HALF),
+                MelodyEvent(p(NoteLetter.C, 5), Duration.HALF)
+            )
+        )
+        val setting = harmonizer.harmonize(melody)
+        assertEquals(emptyList(), setting.violations)
+        assertEquals(2, setting.phrases.size)
+        assertEquals(2, setting.cadences.size)
+        assertEquals(setting.phrases.last(), setting.cadences.last().phrase)
+    }
+
+    @Test
+    fun `every phrase closes on a root-position tonic when it arrives on the tonic`() {
+        // Regression: the search used to smooth i -> i6 -> i and close the phrase on i6.
+        val melody = Melody(
+            key = aMinor,
+            timeSignature = TimeSignature.COMMON,
+            events = listOf(
+                MelodyEvent(p(NoteLetter.A, 4), Duration.QUARTER),
+                MelodyEvent(p(NoteLetter.B, 4), Duration.QUARTER),
+                MelodyEvent(p(NoteLetter.C, 5), Duration.QUARTER),
+                MelodyEvent(p(NoteLetter.A, 4), Duration.HALF),
+                MelodyEvent(null, Duration.QUARTER),
+                MelodyEvent(p(NoteLetter.C, 5), Duration.QUARTER),
+                MelodyEvent(p(NoteLetter.B, 4), Duration.QUARTER),
+                MelodyEvent(p(NoteLetter.A, 4), Duration.QUARTER),
+                MelodyEvent(p(NoteLetter.G, 4, alter = 1), Duration.HALF),
+                MelodyEvent(p(NoteLetter.A, 4), Duration.HALF)
+            )
+        )
+        val setting = harmonizer.harmonize(melody)
+        assertEquals(emptyList(), setting.violations)
+        assertEquals(2, setting.cadences.size)
+        for (cadence in setting.cadences) {
+            if (cadence.to.degree == 1) {
+                assertEquals(
+                    true,
+                    cadence.to.isRootPosition,
+                    "phrase ending at note ${cadence.phrase.end + 1} closes on ${cadence.to}"
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `the setting closes on a cadence into the tonic`() {
+        val melody = quarters(
+            cMajor, TimeSignature.COMMON,
+            p(NoteLetter.E, 5), p(NoteLetter.F, 5), p(NoteLetter.G, 5), p(NoteLetter.A, 5),
+            p(NoteLetter.G, 5), p(NoteLetter.D, 5), p(NoteLetter.C, 5)
+        )
+        val setting = harmonizer.harmonize(melody)
+        val last = setting.cadences.last()
+        assertEquals(1, last.to.degree)
+        assertEquals(true, last.to.isRootPosition)
+        assertEquals(true, last.type.isClosing, "the setting must close with V-I or IV-I, was ${last.type}")
+    }
+
+    @Test
+    fun `the report lists the cadences`() {
+        val melody = quarters(
+            cMajor, TimeSignature.COMMON,
+            p(NoteLetter.C, 5), p(NoteLetter.D, 5), p(NoteLetter.E, 5), p(NoteLetter.C, 5)
+        )
+        val text = harmonizer.harmonize(melody).report()
+        assertTrue(text.contains("cadence:"))
+    }
+
+    @Test
+    fun `a phrase may end on a half cadence without breaking a rule`() {
+        // The first phrase stops on the dominant; that is a legitimate opening phrase.
+        val melody = Melody(
+            key = cMajor,
+            timeSignature = TimeSignature.COMMON,
+            events = listOf(
+                MelodyEvent(p(NoteLetter.C, 5), Duration.QUARTER),
+                MelodyEvent(p(NoteLetter.D, 5), Duration.QUARTER),
+                MelodyEvent(p(NoteLetter.E, 5), Duration.QUARTER),
+                MelodyEvent(p(NoteLetter.D, 5), Duration.QUARTER),
+                MelodyEvent(null, Duration.QUARTER),
+                MelodyEvent(p(NoteLetter.E, 5), Duration.QUARTER),
+                MelodyEvent(p(NoteLetter.D, 5), Duration.HALF),
+                MelodyEvent(p(NoteLetter.C, 5), Duration.HALF)
+            )
+        )
+        val setting = harmonizer.harmonize(melody)
+        assertEquals(emptyList(), setting.violations)
+        val first = setting.cadences.first()
+        assertTrue(
+            first.type == CadenceType.HALF || first.type.isClosing,
+            "an opening phrase should close or stay open, was ${first.type}"
+        )
+    }
+
+    @Test
     fun `one harmonizer can set melodies in different keys`() {
         // Regression: the candidate cache once keyed only by pitch, so the second
         // call reused chords from the first key and broke the hard rules.

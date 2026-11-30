@@ -18,6 +18,8 @@ import de.andimoo5.harmonix.music.TriadQuality
  * @property voicings One chord per sounding note.
  * @property cost Total cost of the chosen path; lower is better.
  * @property steps The cost of the opening, of every transition and of the close.
+ * @property phrases The phrases the melody was divided into.
+ * @property cadences How each phrase closes.
  * @property warnings Things the user should know, e.g. a melody that had to be
  *   moved into the soprano range or a final note that cannot close on the tonic.
  * @property violations Hard rules that the result nevertheless breaks. This
@@ -31,6 +33,8 @@ data class Harmonization(
     val voicings: List<SatbVoicing>,
     val cost: Double,
     val steps: List<CostBreakdown>,
+    val phrases: List<Phrase>,
+    val cadences: List<Cadence>,
     val warnings: List<String>,
     val violations: List<RuleViolation>
 ) {
@@ -54,6 +58,10 @@ data class Harmonization(
             out.append(voicing.alto.name.padEnd(5))
             out.append(voicing.tenor.name.padEnd(5))
             out.appendLine(voicing.bass.name)
+        }
+        if (cadences.isNotEmpty()) {
+            out.appendLine()
+            cadences.forEach { out.appendLine("  cadence: ${it.describe(key)}") }
         }
         if (warnings.isNotEmpty()) {
             out.appendLine()
@@ -113,6 +121,8 @@ class Harmonizer(
         val notes = fitSopranoRange(melody.soundingNotes, warnings)
         val key = melody.key
         val metre = melody.timeSignature
+        val phrases = Phrases.detect(melody)
+        val phraseEnds = phrases.map { it.end }.toSet()
 
         val candidates = notes.map { candidatesFor(it.pitch, key) }
         notes.forEachIndexed { index, note ->
@@ -121,6 +131,8 @@ class Harmonizer(
             }
         }
 
+        val slotCandidates = restrictPhraseEndings(candidates, phraseEnds, warnings)
+
         val lastIndex = notes.lastIndex
         val closing = notes[lastIndex].pitch
         if (candidates[lastIndex].none { it.triad.degree == 1 && it.triad.isRootPosition }) {
@@ -128,9 +140,10 @@ class Harmonizer(
                 "${key.name}; the setting cannot close on the tonic."
         }
 
-        val path = search(notes, candidates, key, metre)
-        val steps = describeSteps(notes, path, key, metre)
+        val path = search(notes, slotCandidates, key, metre, phraseEnds)
+        val steps = describeSteps(notes, path, key, metre, phraseEnds)
         val violations = VoiceLeading.check(path, key, ranges, spacing)
+        val cadences = Cadences.collect(phrases, path, key)
         val total = steps.sumOf { it.total() }
 
         return Harmonization(
@@ -140,9 +153,39 @@ class Harmonizer(
             voicings = path,
             cost = total,
             steps = steps,
+            phrases = phrases,
+            cadences = cadences,
             warnings = warnings,
             violations = violations
         )
+    }
+
+    /**
+     * Keeps a phrase from closing on an inverted tonic.
+     *
+     * A phrase that arrives on the tonic is heard as a close, and a close stands in
+     * root position; a sixth chord over the tonic sounds like the harmony is still
+     * moving. The restriction is applied here rather than as a cost because the
+     * smoothing that sixth chords otherwise earn outweighs any affordable charge.
+     *
+     * If a melody admits nothing else at a phrase end — the closing note is, say, the
+     * third of the tonic and no root-position voicing fits — the slot is left
+     * unrestricted and the compromise is reported instead of failing.
+     */
+    private fun restrictPhraseEndings(
+        candidates: List<List<SatbVoicing>>,
+        phraseEnds: Set<Int>,
+        warnings: MutableList<String>
+    ): List<List<SatbVoicing>> = candidates.mapIndexed { index, pool ->
+        if (index !in phraseEnds) return@mapIndexed pool
+        val rooted = pool.filter { it.triad.degree != 1 || it.triad.isRootPosition }
+        if (rooted.isEmpty()) {
+            warnings += "Note ${index + 1} closes a phrase, but the melody admits no root-position " +
+                "tonic there; the phrase closes in an inversion."
+            pool
+        } else {
+            rooted
+        }
     }
 
     /**
@@ -157,7 +200,8 @@ class Harmonizer(
         notes: List<SoundingNote>,
         path: List<SatbVoicing>,
         key: Key,
-        metre: TimeSignature
+        metre: TimeSignature,
+        phraseEnds: Set<Int>
     ): List<CostBreakdown> {
         val steps = ArrayList<CostBreakdown>(path.size)
         for (index in path.indices) {
@@ -173,6 +217,7 @@ class Harmonizer(
                     StepContext(
                         strongBeat = metre.accentAt(notes[index].start) == Accent.STRONG,
                         melodyRepeats = notes[index].pitch == notes[index - 1].pitch,
+                        atPhraseEnd = index in phraseEnds,
                         isFinal = index == path.lastIndex,
                         previousBassLeap = leapBefore
                     )
@@ -199,7 +244,8 @@ class Harmonizer(
         notes: List<SoundingNote>,
         candidates: List<List<SatbVoicing>>,
         key: Key,
-        metre: TimeSignature
+        metre: TimeSignature,
+        phraseEnds: Set<Int>
     ): List<SatbVoicing> {
         val layers = ArrayList<Layer>(notes.size)
         val firstNotes = candidates.first()
@@ -217,6 +263,7 @@ class Harmonizer(
             val previousLayer = layers[index - 1]
             val layer = Layer(candidates[index])
             val isFinal = index == notes.lastIndex
+            val atPhraseEnd = index in phraseEnds
             val strongBeat = metre.accentAt(notes[index].start) == Accent.STRONG
             val melodyRepeats = notes[index].pitch == notes[index - 1].pitch
             // Everything that belongs to the chord itself is constant across the
@@ -240,6 +287,7 @@ class Harmonizer(
                         val context = StepContext(
                             strongBeat = strongBeat,
                             melodyRepeats = melodyRepeats,
+                            atPhraseEnd = atPhraseEnd,
                             isFinal = isFinal,
                             previousBassLeap = flag
                         )

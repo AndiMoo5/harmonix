@@ -25,7 +25,9 @@ enum class CostTerm(val label: String) {
     SEVENTH_DEGREE_ROOT("seventh degree in root position"),
     DOUBLING("unidiomatic doubling"),
     SIXTH_CHORD_LEAP("sixth chord left or entered by leap"),
-    STATIC_BASS("bass repeats while the harmony changes")
+    STATIC_BASS("bass repeats while the harmony changes"),
+    CADENCE("cadence at the phrase end"),
+    CADENCE_POSITION("phrase ends on an inversion")
 }
 
 /**
@@ -164,7 +166,32 @@ data class Weights(
     /** Cost when the bass enters or leaves a sixth chord by a leap wider than a third. */
     val sixthChordLeap: Double = 4.0,
     /** Cost when the bass repeats while the harmony changes underneath. */
-    val staticBass: Double = 5.0
+    val staticBass: Double = 5.0,
+
+    /** Bonus for closing a phrase with V to I. */
+    val cadenceAuthentic: Double = 18.0,
+    /** Bonus for closing a phrase with IV to I. */
+    val cadencePlagal: Double = 10.0,
+    /** Bonus for leaving a phrase open on the dominant. */
+    val cadenceHalf: Double = 8.0,
+    /** Cost of a deceptive close, which turns away from the tonic. */
+    val cadenceDeceptive: Double = 6.0,
+    /** Cost of a phrase that closes on nothing in particular. */
+    val cadenceNone: Double = 12.0,
+    /**
+     * Bonus for a phrase that stops on the tonic without a cadential progression.
+     *
+     * It is a weak close, not a cadence, but it is still an arrival home and is
+     * preferable to a phrase that simply stops on the submediant.
+     */
+    val cadenceTonicArrival: Double = 5.0,
+    /**
+     * Cost of a phrase that arrives on the tonic but does not stand in root position.
+     *
+     * High enough to outweigh the common-tone bonus that a change of position earns:
+     * a phrase close is heard as an arrival, and an inverted tonic does not arrive.
+     */
+    val cadenceInverted: Double = 25.0
 )
 
 /** What the harmonizer knows about a step besides the two chords. */
@@ -173,6 +200,8 @@ data class StepContext(
     val strongBeat: Boolean = true,
     /** Does the melody repeat the previous note, i.e. strike it again? */
     val melodyRepeats: Boolean = false,
+    /** Does a phrase end with this chord? */
+    val atPhraseEnd: Boolean = false,
     /** Is this the last chord of the setting? */
     val isFinal: Boolean = false,
     /** Was the step before this one also a fourth or fifth leap in the bass? */
@@ -271,8 +300,53 @@ object HarmonyCost {
         }
 
         addLeadingToneCost(previous, next, key, weights, cost)
+        if (context.atPhraseEnd) addCadenceCost(previous, next, key, weights, context.isFinal, cost)
 
         return cost
+    }
+
+    /**
+     * Charges or rewards the close of a phrase.
+     *
+     * No look-ahead is needed here, unlike in a beam search: the search in this
+     * engine is exact, so the cost of the cadence is evaluated on the very
+     * transition that realises it and the optimum accounts for it by construction.
+     */
+    private fun addCadenceCost(
+        previous: SatbVoicing,
+        next: SatbVoicing,
+        key: Key,
+        weights: Weights,
+        isFinal: Boolean,
+        cost: CostBreakdown
+    ) {
+        val type = Cadences.classify(previous.triad, next.triad, key)
+        if (isFinal) {
+            // The close of the whole setting is judged by [final]; here only the
+            // cadential bonus distinguishes a real close from a mere arrival.
+            when (type) {
+                CadenceType.AUTHENTIC -> cost.add(CostTerm.CADENCE, -weights.cadenceAuthentic)
+                CadenceType.PLAGAL -> cost.add(CostTerm.CADENCE, -weights.cadencePlagal)
+                else -> Unit
+            }
+            return
+        }
+        when (type) {
+            CadenceType.AUTHENTIC -> cost.add(CostTerm.CADENCE, -weights.cadenceAuthentic)
+            CadenceType.PLAGAL -> cost.add(CostTerm.CADENCE, -weights.cadencePlagal)
+            CadenceType.HALF -> cost.add(CostTerm.CADENCE, -weights.cadenceHalf)
+            CadenceType.DECEPTIVE -> cost.add(CostTerm.CADENCE, weights.cadenceDeceptive)
+            CadenceType.NONE -> cost.add(CostTerm.CADENCE, weights.cadenceNone)
+        }
+        if (type == CadenceType.NONE && next.triad.degree == 1) {
+            cost.add(CostTerm.CADENCE, -weights.cadenceTonicArrival)
+        }
+        // A phrase that arrives on the tonic should stand in root position, whether
+        // or not it got there through a cadential progression. A dominant at a phrase
+        // end may well be a sixth chord, so only the tonic is judged here.
+        if (next.triad.degree == 1 && !next.triad.isRootPosition) {
+            cost.add(CostTerm.CADENCE_POSITION, weights.cadenceInverted)
+        }
     }
 
     /**
